@@ -1,0 +1,20 @@
+{
+  "name": "ibmbob",
+  "version": "0.1.0",
+  "protocol_version": 1,
+  "port_env_var": "LLM_PROXY_PLUGIN_PORT",
+  "endpoints": {
+    "health": "/healthz",
+    "reload": "/management/reload"
+  },
+  "tools": [
+    {
+      "name": "login",
+      "description": "Authenticate with IBM Bob via browser SSO (Authorization Code flow)"
+    },
+    {
+      "name": "extract",
+      "description": "Extract the version and BUILD_TIME_HMAC_SECRET from an installed bob CLI"
+    }
+  ]
+}
