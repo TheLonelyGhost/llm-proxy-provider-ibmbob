@@ -11,10 +11,16 @@
 //
 //	llm-proxy-provider-ibmbob --tool extract [path]
 //	llm-proxy-provider-ibmbob --tool login [flags]
+//	llm-proxy-provider-ibmbob --tool logout
+//	llm-proxy-provider-ibmbob --tool list-models
 //
-// Configuration is read from environment variables using the same names as
-// the llm-proxy HCL attributes:
+// Configuration is read first from the LLM_PROXY_BACKEND_CONFIG JSON object
+// set by llm-proxy before exec-ing the plugin, then overridden by the
+// IBMBOB_* environment variables below (for local / ad-hoc use without a
+// running proxy):
 //
+//	LLM_PROXY_BACKEND_CONFIG   JSON object with all backend attributes
+//	                           (set by llm-proxy; env() refs already resolved)
 //	IBMBOB_NAME          backend routing prefix (default: "bob")
 //	IBMBOB_API_KEY       static IBM Bob API key (omit for SSO mode)
 //	IBMBOB_HMAC_SECRET   BUILD_TIME_HMAC_SECRET for request signing
@@ -30,6 +36,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net"
@@ -123,20 +130,88 @@ func resolvePort() (int, error) {
 	return 9001, nil
 }
 
-// configFromEnv builds a server.Config from IBMBOB_* environment variables.
-// Returns nil when no meaningful configuration is present.
+// backendConfigJSON is the shape of LLM_PROXY_BACKEND_CONFIG. llm-proxy
+// serialises every backend block attribute (with env() refs already
+// resolved) into this JSON object before exec-ing the plugin binary.
+type backendConfigJSON struct {
+	Name         string   `json:"name"`
+	Type         string   `json:"type"`
+	APIKey       string   `json:"api_key"`
+	HMACSecret   string   `json:"hmac_secret"`
+	APIBase      string   `json:"api_base"`
+	InstanceID   string   `json:"instance_id"`
+	TeamID       string   `json:"team_id"`
+	UserAgent    string   `json:"user_agent"`
+	Models       []string `json:"models"`
+	TokenPath    string   `json:"token_path"`
+	SSOAuthBase  string   `json:"sso_auth_base"`
+	SSOLoginBase string   `json:"sso_login_base"`
+}
+
+// configFromEnv builds a server.Config, merging values from the
+// LLM_PROXY_BACKEND_CONFIG JSON object (set by llm-proxy before exec-ing the
+// plugin) with IBMBOB_* environment variable overrides. IBMBOB_* values win
+// when non-empty so that operators can override a single attribute without
+// re-specifying the whole config.
+//
+// Returns nil when no meaningful credentials are present.
 func configFromEnv() *server.Config {
-	apiKey := os.Getenv("IBMBOB_API_KEY")
-	hmacSecret := os.Getenv("IBMBOB_HMAC_SECRET")
+	// --- Base: parse LLM_PROXY_BACKEND_CONFIG if present ---
+	var bc backendConfigJSON
+	if raw := os.Getenv("LLM_PROXY_BACKEND_CONFIG"); raw != "" {
+		// Best-effort: ignore decode errors (malformed JSON falls back to
+		// IBMBOB_* vars only).
+		_ = json.Unmarshal([]byte(raw), &bc)
+	}
+
+	// --- Override with IBMBOB_* vars (non-empty wins) ---
+	apiKey := bc.APIKey
+	if v := os.Getenv("IBMBOB_API_KEY"); v != "" {
+		apiKey = v
+	}
+	hmacSecret := bc.HMACSecret
+	if v := os.Getenv("IBMBOB_HMAC_SECRET"); v != "" {
+		hmacSecret = v
+	}
+
 	if apiKey == "" && hmacSecret == "" {
 		return nil
 	}
 
-	name := os.Getenv("IBMBOB_NAME")
+	name := bc.Name
+	if v := os.Getenv("IBMBOB_NAME"); v != "" {
+		name = v
+	}
 	if name == "" {
 		name = "bob"
 	}
 
+	apiBase := bc.APIBase
+	if v := os.Getenv("IBMBOB_API_BASE"); v != "" {
+		apiBase = v
+	}
+	instanceID := bc.InstanceID
+	if v := os.Getenv("IBMBOB_INSTANCE_ID"); v != "" {
+		instanceID = v
+	}
+	teamID := bc.TeamID
+	if v := os.Getenv("IBMBOB_TEAM_ID"); v != "" {
+		teamID = v
+	}
+	userAgent := bc.UserAgent
+	if v := os.Getenv("IBMBOB_USER_AGENT"); v != "" {
+		userAgent = v
+	}
+	ssoAuthBase := bc.SSOAuthBase
+	if v := os.Getenv("IBMBOB_SSO_AUTH_BASE"); v != "" {
+		ssoAuthBase = v
+	}
+	ssoLoginBase := bc.SSOLoginBase
+	if v := os.Getenv("IBMBOB_SSO_LOGIN_BASE"); v != "" {
+		ssoLoginBase = v
+	}
+
+	// Models: IBMBOB_MODELS (CSV) overrides the JSON array.
 	var models []string
 	if m := os.Getenv("IBMBOB_MODELS"); m != "" {
 		for _, id := range strings.Split(m, ",") {
@@ -145,12 +220,17 @@ func configFromEnv() *server.Config {
 				models = append(models, id)
 			}
 		}
+	} else {
+		models = bc.Models
 	}
 
-	// Resolve the token path.
-	tokenPath := os.Getenv("IBMBOB_TOKEN_PATH")
+	// Token path: explicit env > backend config > derived default (SSO mode).
+	tokenPath := bc.TokenPath
+	if v := os.Getenv("IBMBOB_TOKEN_PATH"); v != "" {
+		tokenPath = v
+	}
 	if tokenPath == "" && apiKey == "" {
-		// SSO mode: derive the default token path.
+		// SSO mode: derive the default token path from the backend name.
 		if p, err := sso.TokenPath(name); err == nil {
 			tokenPath = p
 		}
@@ -160,12 +240,12 @@ func configFromEnv() *server.Config {
 		Name:         name,
 		APIKey:       apiKey,
 		HMACSecret:   hmacSecret,
-		APIBase:      os.Getenv("IBMBOB_API_BASE"),
-		InstanceID:   os.Getenv("IBMBOB_INSTANCE_ID"),
-		TeamID:       os.Getenv("IBMBOB_TEAM_ID"),
-		UserAgent:    os.Getenv("IBMBOB_USER_AGENT"),
-		SSOAuthBase:  os.Getenv("IBMBOB_SSO_AUTH_BASE"),
-		SSOLoginBase: os.Getenv("IBMBOB_SSO_LOGIN_BASE"),
+		APIBase:      apiBase,
+		InstanceID:   instanceID,
+		TeamID:       teamID,
+		UserAgent:    userAgent,
+		SSOAuthBase:  ssoAuthBase,
+		SSOLoginBase: ssoLoginBase,
 		TokenPath:    tokenPath,
 		Models:       models,
 	}

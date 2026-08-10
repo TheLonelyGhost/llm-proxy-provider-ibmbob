@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `budget` tool: `llm-proxy plugin run ibmbob budget` prints current IBM Bob spend and budget limit (in Bobcoins) as JSON; accepts `--api-base`, `--instance-id`, and `--team-id` overrides.
+- `logout` tool: `llm-proxy plugin run ibmbob logout` removes the persisted SSO token file; exits 0 if no credentials are found (idempotent). Accepts `--token-path` and `--name` overrides.
+- `list-models` tool: `llm-proxy plugin run ibmbob list-models` queries the upstream IBM Bob model catalogue and prints one model ID per line; output is not filtered by the operator's `models` allow-list. Accepts `--api-base`, `--instance-id`, and `--team-id` overrides.
+- `LLM_PROXY_BACKEND_CONFIG` environment variable is now read at startup (set by llm-proxy before exec-ing the plugin). All backend attributes from the JSON object are used as base configuration; `IBMBOB_*` environment variables still override individual fields.
+- GitHub Releases now include a `SHA256SUMS` file listing the SHA-256 digest of each platform archive, enabling operators to verify downloads.
+
 ## [0.1.0] -- 2026-08-09
 
 ### Added

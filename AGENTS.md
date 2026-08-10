@@ -14,6 +14,42 @@ repository.
 
 ---
 
+## e2e script maintenance
+
+**Keep `scripts/e2e-test.sh` in sync with every plugin tool exposed by the
+binary.**
+
+The script is the operator's primary manual verification surface. Whenever a
+tool is added to or removed from the plugin (i.e. any change to the
+`--tool <name>` dispatch in `internal/tool/tool.go` **and** the
+`tools` array in `manifest/llm-proxy-provider-ibmbob.manifest.json`), apply
+the following changes to `scripts/e2e-test.sh` in the same commit:
+
+1. **Add/remove the subcommand name** from the `USAGE` comment block at the
+   top of the file (the `[serve|login|…]` line and the per-subcommand
+   description paragraph).
+2. **Add/remove the `cmd_<name>()` shell function** that invokes the tool via
+   `llm-proxy plugin run --config "${DEV_CONFIG}" ibmbob <tool-name>`. Mirror
+   the style of existing functions: call `init_dirs`, `build_plugin`,
+   `sideload_plugin`, log intent, run the tool, log completion.
+3. **Add/remove the dispatch `case` branch** at the bottom of the file.
+4. **Update the fallback `echo "Usage: …"` line** in the `*)` case to list
+   the current set of subcommands.
+
+Tools that start the proxy themselves (e.g. `serve`, `models`, `smoke`) are
+different from standalone tool subcommands. When adding a standalone tool,
+use `budget` or `list-models` as the template — no proxy is started, the tool
+is invoked directly, and the function exits after printing output.
+
+The script also supports an **`E2E_CREDS_DIR`** environment variable. When
+set, credential files (token JSON) and the sideloaded plugin binary are kept
+under `$E2E_CREDS_DIR/{config,cache}` and are **not** deleted on exit, so a
+single `login` run persists for the whole session. The `cleanup` trap only
+ever removes the ephemeral `E2E_TMP` scratch directory, never `E2E_CREDS_DIR`.
+Do not change this behaviour when adding new subcommands.
+
+---
+
 ## Changelog maintenance
 
 **Maintain `CHANGELOG.md` for every end-user facing change.**

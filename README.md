@@ -36,7 +36,10 @@ It also ships two tooling subcommands invoked via `llm-proxy plugin run`:
   - [Static API key](#static-api-key)
   - [Browser SSO](#browser-sso)
   - [All HCL options](#all-hcl-options)
-- [Login (SSO flow)](#login-sso-flow)
+- [Authentication](#authentication)
+  - [Login (SSO flow)](#login-sso-flow)
+  - [Logout](#logout)
+- [Available models](#available-models)
 - [Tooling subcommands](#tooling-subcommands)
 - [Environment variables](#environment-variables)
 - [Upstream routing](#upstream-routing)
@@ -166,13 +169,13 @@ install:
 llm-proxy plugin run ibmbob extract
 
 # Point at a specific wrapper or bundle.
-llm-proxy plugin run ibmbob extract -- /opt/homebrew/bin/bob
+llm-proxy plugin run ibmbob extract /opt/homebrew/bin/bob
 
 # Emit shell export statements ready to eval.
-eval "$(llm-proxy plugin run ibmbob extract -- --env)"
+eval "$(llm-proxy plugin run ibmbob extract --env)"
 
 # Write the JSON to a file (mode 0600).
-llm-proxy plugin run ibmbob extract -- -o ~/.cache/llm-proxy/bob-secrets.json
+llm-proxy plugin run ibmbob extract -o ~/.cache/llm-proxy/bob-secrets.json
 ```
 
 Output (JSON form):
@@ -291,7 +294,9 @@ backend "bob" {
 
 ---
 
-## Login (SSO flow)
+## Authentication
+
+### Login (SSO flow)
 
 For operators who authenticate through IBM Bob's web portal rather than
 holding a static API key:
@@ -301,13 +306,13 @@ holding a static API key:
 llm-proxy plugin run ibmbob login
 
 # Open the URL automatically in the default browser.
-llm-proxy plugin run ibmbob login -- --browser
+llm-proxy plugin run ibmbob login --browser
 
 # Override the backend name used to derive the token file path.
-llm-proxy plugin run ibmbob login -- --name mybackend
+llm-proxy plugin run ibmbob login --name mybackend
 
 # Write the token to an explicit path instead of the default cache location.
-llm-proxy plugin run ibmbob login -- --token-path /run/secrets/bob-token.json
+llm-proxy plugin run ibmbob login --token-path /run/secrets/bob-token.json
 ```
 
 The token file is written with mode 0600 to:
@@ -338,13 +343,75 @@ proxy itself forwards `SIGHUP` to the sidecar:
 kill -HUP <llm-proxy-pid>
 ```
 
+### Logout
+
+Removes the SSO token file written by `login`. Safe to run when no
+credentials are present (exits 0 silently).
+
+```sh
+# Remove credentials for the default backend name ("bob").
+llm-proxy plugin run ibmbob logout
+
+# Remove credentials for a named backend.
+llm-proxy plugin run ibmbob logout --name mybackend
+
+# Remove a token file at an explicit path.
+llm-proxy plugin run ibmbob logout --token-path /run/secrets/bob-token.json
+```
+
+```text
+Usage: logout [flags]
+
+Flags:
+      --name <string>      Backend name used to locate the default token file. (default: from config, or "bob")
+      --token-path <file>  Path of the token file to remove.
+```
+
+---
+
+## Available models
+
+List the model IDs available to your configured credentials without starting
+the proxy:
+
+```sh
+llm-proxy plugin run ibmbob list-models
+```
+
+This queries the IBM Bob model catalogue directly and prints one model ID per
+line to stdout. The output is **not** filtered by the `models` allow-list in
+your HCL config — use it to discover which IDs to include in that list, or
+to verify that credentials are working.
+
+```text
+Usage: list-models [flags]
+
+Flags:
+      --api-base <url>     IBM Bob API base URL (overrides IBMBOB_API_BASE).
+      --instance-id <id>   IBM Bob instance ID (overrides config).
+      --team-id <id>       IBM Bob team ID (overrides config).
+```
+
+Example:
+
+```sh
+# Discover available model IDs.
+llm-proxy plugin run ibmbob list-models
+# Output:
+# premium
+# standard
+```
+
 ---
 
 ## Tooling subcommands
 
-Both tools are invoked through `llm-proxy plugin run ibmbob <tool> [flags]`,
-which calls the sidecar binary in tooling mode without starting the HTTP
-server.
+All tools are invoked through `llm-proxy plugin run ibmbob <tool>`, with any
+tool-specific arguments or flags passed directly after the tool name, e.g.
+`llm-proxy plugin run ibmbob extract --env`.
+
+See [Authentication](#authentication) for the `login` and `logout` tools
+and [Available models](#available-models) for `list-models`.
 
 ### `extract`
 
@@ -352,7 +419,7 @@ Recovers the `BUILD_TIME_HMAC_SECRET` and `bob` version from an installed
 `bob` CLI bundle.
 
 ```text
-Usage: extract -- [path] [flags]
+Usage: extract [path] [flags]
 
 Arguments:
   path   Path to the bob binary or bundle. Defaults to `bob` on $PATH.
@@ -371,29 +438,13 @@ Examples:
 llm-proxy plugin run ibmbob extract
 
 # Shell-sourceable exports.
-eval "$(llm-proxy plugin run ibmbob extract -- --env)"
+eval "$(llm-proxy plugin run ibmbob extract --env)"
 
 # Write to a file.
-llm-proxy plugin run ibmbob extract -- -o ~/.cache/llm-proxy/bob-secrets.json
+llm-proxy plugin run ibmbob extract -o ~/.cache/llm-proxy/bob-secrets.json
 
 # Specific binary.
-llm-proxy plugin run ibmbob extract -- /usr/local/bin/bob
-```
-
-### `login`
-
-Runs the IBM Bob browser Authorization Code flow.
-
-```text
-Usage: login -- [flags]
-
-Flags:
-  -b, --browser              Open the login URL in the default browser automatically.
-      --name <string>        Backend name for deriving the default token file path. (default: "bob")
-      --token-path <file>    Write the token to this path instead of the default cache location.
-      --api-base <url>       IBM Bob API base URL (overrides IBMBOB_API_BASE).
-      --sso-auth-base <url>  SSO token endpoint origin.
-      --sso-login-base <url> Browser-facing login page URL.
+llm-proxy plugin run ibmbob extract /usr/local/bin/bob
 ```
 
 ---

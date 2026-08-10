@@ -25,8 +25,9 @@ import (
 // NewRootCmd returns the root cobra command for tooling subcommands. The
 // plugin binary routes here when invoked with --tool <name>.
 //
-// cfg is used by the login subcommand to obtain SSO endpoints; it may be nil,
-// in which case login requires explicit flags.
+// cfg is used by the login, logout, list-models, and budget subcommands to
+// obtain SSO/auth settings; it may be nil, in which case those commands
+// require explicit flags.
 func NewRootCmd(out, errOut io.Writer, cfg *server.Config) *cobra.Command {
 	root := &cobra.Command{
 		Use:          "ibmbob-tool",
@@ -34,6 +35,9 @@ func NewRootCmd(out, errOut io.Writer, cfg *server.Config) *cobra.Command {
 	}
 	root.AddCommand(newExtractCmd(out, errOut))
 	root.AddCommand(newLoginCmd(out, cfg))
+	root.AddCommand(newLogoutCmd(out, cfg))
+	root.AddCommand(newListModelsCmd(out, cfg))
+	root.AddCommand(newBudgetCmd(out, cfg))
 	return root
 }
 
@@ -231,6 +235,216 @@ func newLoginCmd(out io.Writer, cfg *server.Config) *cobra.Command {
 	cmd.Flags().StringVar(&backendName, "name", "bob", "backend name (used to construct the default token path)")
 	cmd.Flags().BoolVarP(&openBrowser, "browser", "b", false, "open the IBM Bob SSO URL in the default browser automatically")
 	return cmd
+}
+
+// --- logout ---
+
+// newLogoutCmd implements `--tool logout`.
+//
+// It removes the persisted SSO token file for the configured (or named)
+// backend. If no token file exists the command exits 0 silently (idempotent).
+func newLogoutCmd(out io.Writer, cfg *server.Config) *cobra.Command {
+	var (
+		tokenPath   string
+		backendName string
+	)
+	cmd := &cobra.Command{
+		Use:   "logout",
+		Short: "Remove persisted IBM Bob SSO credentials",
+		Long: "Removes the IBM Bob SSO token file written by the login tool.\n" +
+			"Exits 0 if no credentials are found (idempotent).",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			effectiveTokenPath := tokenPath
+			if effectiveTokenPath == "" && cfg != nil {
+				effectiveTokenPath = cfg.TokenPath
+			}
+			if effectiveTokenPath == "" {
+				name := backendName
+				if name == "" && cfg != nil {
+					name = cfg.Name
+				}
+				if name == "" {
+					name = "bob"
+				}
+				p, err := sso.TokenPath(name)
+				if err != nil {
+					return fmt.Errorf("resolve token path: %w", err)
+				}
+				effectiveTokenPath = p
+			}
+			if err := os.Remove(effectiveTokenPath); err != nil {
+				if os.IsNotExist(err) {
+					// Idempotent: no credentials → exit 0.
+					return nil
+				}
+				return fmt.Errorf("remove token file %q: %w", effectiveTokenPath, err)
+			}
+			fmt.Fprintf(out, "Logged out: removed %s\n", effectiveTokenPath) //nolint:errcheck
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&tokenPath, "token-path", "",
+		"path of the token file to remove (default: <cache-dir>/ibmbob_<name>_token.json)")
+	cmd.Flags().StringVar(&backendName, "name", "",
+		"backend name used to locate the default token file (default: from config, or \"bob\")")
+	return cmd
+}
+
+// --- list-models ---
+
+// newListModelsCmd implements `--tool list-models`.
+//
+// It queries the upstream IBM Bob model catalogue using the plugin's
+// configured credentials and prints one model ID per line to stdout.
+// The output is intentionally NOT filtered by the operator's models
+// allow-list; this is a discovery tool.
+func newListModelsCmd(out io.Writer, cfg *server.Config) *cobra.Command {
+	var (
+		apiBase    string
+		instanceID string
+		teamID     string
+	)
+	cmd := &cobra.Command{
+		Use:   "list-models",
+		Short: "List IBM Bob models available to the configured credential",
+		Long: "Queries the IBM Bob model catalogue using the stored credentials and\n" +
+			"prints one model ID per line to stdout. The output is not filtered by\n" +
+			"the operator's models allow-list; use this tool to discover model IDs\n" +
+			"or to verify that credentials are working.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Build an effective config with overrides applied.
+			effectiveCfg := server.Config{}
+			if cfg != nil {
+				effectiveCfg = *cfg
+			}
+			if apiBase != "" {
+				effectiveCfg.APIBase = apiBase
+			}
+			if instanceID != "" {
+				effectiveCfg.InstanceID = instanceID
+			}
+			if teamID != "" {
+				effectiveCfg.TeamID = teamID
+			}
+			if effectiveCfg.Name == "" {
+				effectiveCfg.Name = "bob"
+			}
+			// Disable the allow-list so we return the full upstream catalogue.
+			effectiveCfg.Models = nil
+
+			s, err := server.New(effectiveCfg, nil)
+			if err != nil {
+				return fmt.Errorf("init provider: %w", err)
+			}
+
+			// Ensure SSO token is loaded (no-op for API key mode).
+			if err := s.EnsureSSO(cmd.Context()); err != nil {
+				return fmt.Errorf("auth: %w", err)
+			}
+
+			models, err := s.ListModels(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("list models: %w", err)
+			}
+			for _, m := range models {
+				fmt.Fprintln(out, m) //nolint:errcheck
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&apiBase, "api-base", "", "IBM Bob API base URL")
+	cmd.Flags().StringVar(&instanceID, "instance-id", "", "IBM Bob instance ID (overrides config)")
+	cmd.Flags().StringVar(&teamID, "team-id", "", "IBM Bob team ID (overrides config)")
+	return cmd
+}
+
+// --- budget ---
+
+// writeBudgetError writes a server.BudgetErrorResponse JSON object to out.
+// It never returns an error itself: the caller still returns the original
+// error to signal a non-zero exit; this function only guarantees stdout
+// stays valid JSON on every code path.
+func writeBudgetError(out io.Writer, ferr error) {
+	b, _ := json.MarshalIndent(server.BudgetErrorResponse{
+		Object: "usage.budget",
+		Error:  ferr.Error(),
+	}, "", "  ")
+	b = append(b, '\n')
+	_, _ = out.Write(b)
+}
+
+// newBudgetCmd implements `--tool budget`.
+//
+// It fetches the current spend and budget limit from /admin/v1/profile using
+// the same auth/signing logic as the sidecar and always prints JSON to
+// stdout — including on error — so callers can reliably parse the output.
+func newBudgetCmd(out io.Writer, cfg *server.Config) *cobra.Command {
+	var (
+		apiBase    string
+		instanceID string
+		teamID     string
+	)
+	cmd := &cobra.Command{
+		Use:   "budget",
+		Short: "Show current IBM Bob spend and budget limit",
+		Long: "Fetches the current spend and budget limit from the IBM Bob profile\n" +
+			"API (/admin/v1/profile) using the configured authentication and always\n" +
+			"prints JSON to stdout (including on error).",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Resolve effective settings from flags then cfg.
+			effectiveCfg := server.Config{}
+			if cfg != nil {
+				effectiveCfg = *cfg
+			}
+			if apiBase != "" {
+				effectiveCfg.APIBase = apiBase
+			}
+			if instanceID != "" {
+				effectiveCfg.InstanceID = instanceID
+			}
+			if teamID != "" {
+				effectiveCfg.TeamID = teamID
+			}
+			if effectiveCfg.Name == "" {
+				effectiveCfg.Name = "bob"
+			}
+
+			s, err := server.New(effectiveCfg, nil)
+			if err != nil {
+				writeBudgetError(out, err)
+				return err
+			}
+
+			// Ensure SSO token is loaded (no-op for API key mode).
+			if err := s.EnsureSSO(cmd.Context()); err != nil {
+				writeBudgetError(out, err)
+				return err
+			}
+
+			bud, err := s.FetchBudget(cmd.Context())
+			if err != nil {
+				writeBudgetError(out, err)
+				return err
+			}
+
+			return writeBudgetJSON(out, bud)
+		},
+	}
+	cmd.Flags().StringVar(&apiBase, "api-base", "", "IBM Bob API base URL")
+	cmd.Flags().StringVar(&instanceID, "instance-id", "", "IBM Bob instance ID (overrides config)")
+	cmd.Flags().StringVar(&teamID, "team-id", "", "IBM Bob team ID (overrides config)")
+	return cmd
+}
+
+func writeBudgetJSON(out io.Writer, bud server.Budget) error {
+	b, err := json.MarshalIndent(server.NewBudgetResponse(bud), "", "  ")
+	if err != nil {
+		writeBudgetError(out, err)
+		return err
+	}
+	b = append(b, '\n')
+	_, err = out.Write(b)
+	return err
 }
 
 // openBrowserURL attempts to open url in the system default browser.

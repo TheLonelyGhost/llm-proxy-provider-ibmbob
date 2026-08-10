@@ -245,3 +245,108 @@ func TestConfigFromEnv_HMACSecretOnly(t *testing.T) {
 		t.Error("TokenPath should be set in SSO mode")
 	}
 }
+
+// TestConfigFromEnv_BackendConfigJSON verifies that LLM_PROXY_BACKEND_CONFIG
+// is parsed and used to populate the server.Config when IBMBOB_* vars are absent.
+func TestConfigFromEnv_BackendConfigJSON(t *testing.T) {
+	os.Unsetenv("IBMBOB_API_KEY")     //nolint:errcheck
+	os.Unsetenv("IBMBOB_HMAC_SECRET") //nolint:errcheck
+	os.Unsetenv("IBMBOB_NAME")        //nolint:errcheck
+	os.Unsetenv("IBMBOB_API_BASE")    //nolint:errcheck
+	os.Unsetenv("IBMBOB_MODELS")      //nolint:errcheck
+	tokenDir := t.TempDir()
+	t.Setenv("LLM_PROXY_CACHE_DIR", tokenDir)
+
+	jwt := makeJWTKey()
+	t.Setenv("LLM_PROXY_BACKEND_CONFIG", `{"name":"mybob","type":"ibmbob","api_key":"`+jwt+`","hmac_secret":"s3cr3t","api_base":"https://api.example.com","models":["alpha","beta"]}`)
+	t.Cleanup(func() { os.Unsetenv("LLM_PROXY_BACKEND_CONFIG") }) //nolint:errcheck
+
+	cfg := configFromEnv()
+	if cfg == nil {
+		t.Fatal("expected non-nil config from LLM_PROXY_BACKEND_CONFIG")
+	}
+	if cfg.Name != "mybob" {
+		t.Errorf("Name = %q, want mybob", cfg.Name)
+	}
+	if cfg.APIKey != jwt {
+		t.Errorf("APIKey mismatch")
+	}
+	if cfg.HMACSecret != "s3cr3t" {
+		t.Errorf("HMACSecret = %q", cfg.HMACSecret)
+	}
+	if cfg.APIBase != "https://api.example.com" {
+		t.Errorf("APIBase = %q", cfg.APIBase)
+	}
+	if len(cfg.Models) != 2 || cfg.Models[0] != "alpha" || cfg.Models[1] != "beta" {
+		t.Errorf("Models = %v", cfg.Models)
+	}
+}
+
+// TestConfigFromEnv_IBMBOBOverridesBackendConfig verifies that IBMBOB_*
+// environment variables override values from LLM_PROXY_BACKEND_CONFIG.
+func TestConfigFromEnv_IBMBOBOverridesBackendConfig(t *testing.T) {
+	tokenDir := t.TempDir()
+	t.Setenv("LLM_PROXY_CACHE_DIR", tokenDir)
+
+	jwt := makeJWTKey()
+	t.Setenv("LLM_PROXY_BACKEND_CONFIG", `{"name":"fromjson","api_key":"`+jwt+`","hmac_secret":"json-secret"}`)
+	t.Cleanup(func() { os.Unsetenv("LLM_PROXY_BACKEND_CONFIG") }) //nolint:errcheck
+
+	// IBMBOB_NAME and IBMBOB_HMAC_SECRET override the JSON values.
+	t.Setenv("IBMBOB_NAME", "override-name")
+	t.Setenv("IBMBOB_HMAC_SECRET", "env-secret")
+	defer os.Unsetenv("IBMBOB_NAME")        //nolint:errcheck
+	defer os.Unsetenv("IBMBOB_HMAC_SECRET") //nolint:errcheck
+
+	cfg := configFromEnv()
+	if cfg == nil {
+		t.Fatal("expected non-nil config")
+	}
+	if cfg.Name != "override-name" {
+		t.Errorf("Name = %q, want override-name", cfg.Name)
+	}
+	if cfg.HMACSecret != "env-secret" {
+		t.Errorf("HMACSecret = %q, want env-secret", cfg.HMACSecret)
+	}
+	// api_key comes from JSON (IBMBOB_API_KEY not set above)
+	if cfg.APIKey != jwt {
+		t.Error("APIKey should come from LLM_PROXY_BACKEND_CONFIG when IBMBOB_API_KEY absent")
+	}
+}
+
+// TestConfigFromEnv_BackendConfigMalformedJSON verifies that a malformed
+// LLM_PROXY_BACKEND_CONFIG falls back gracefully to IBMBOB_* vars.
+func TestConfigFromEnv_BackendConfigMalformedJSON(t *testing.T) {
+	t.Setenv("LLM_PROXY_BACKEND_CONFIG", "{not valid json")
+	t.Cleanup(func() { os.Unsetenv("LLM_PROXY_BACKEND_CONFIG") }) //nolint:errcheck
+
+	// With bad JSON and no IBMBOB_* creds, should return nil.
+	os.Unsetenv("IBMBOB_API_KEY")     //nolint:errcheck
+	os.Unsetenv("IBMBOB_HMAC_SECRET") //nolint:errcheck
+
+	cfg := configFromEnv()
+	if cfg != nil {
+		t.Errorf("expected nil config for malformed JSON + no IBMBOB_* creds, got %+v", cfg)
+	}
+}
+
+// TestConfigFromEnv_BackendConfigModelsOverriddenByCSV verifies that
+// IBMBOB_MODELS (CSV) overrides the models array from LLM_PROXY_BACKEND_CONFIG.
+func TestConfigFromEnv_BackendConfigModelsOverriddenByCSV(t *testing.T) {
+	tokenDir := t.TempDir()
+	t.Setenv("LLM_PROXY_CACHE_DIR", tokenDir)
+
+	jwt := makeJWTKey()
+	t.Setenv("LLM_PROXY_BACKEND_CONFIG", `{"api_key":"`+jwt+`","models":["json-model"]}`)
+	t.Cleanup(func() { os.Unsetenv("LLM_PROXY_BACKEND_CONFIG") }) //nolint:errcheck
+	t.Setenv("IBMBOB_MODELS", "csv-model-a, csv-model-b")
+	defer os.Unsetenv("IBMBOB_MODELS") //nolint:errcheck
+
+	cfg := configFromEnv()
+	if cfg == nil {
+		t.Fatal("expected non-nil config")
+	}
+	if len(cfg.Models) != 2 || cfg.Models[0] != "csv-model-a" || cfg.Models[1] != "csv-model-b" {
+		t.Errorf("Models = %v, want [csv-model-a csv-model-b]", cfg.Models)
+	}
+}

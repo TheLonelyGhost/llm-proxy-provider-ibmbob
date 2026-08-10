@@ -13,8 +13,20 @@
       "description": "Authenticate with IBM Bob via browser SSO (Authorization Code flow)"
     },
     {
+      "name": "logout",
+      "description": "Remove persisted IBM Bob SSO credentials"
+    },
+    {
+      "name": "list-models",
+      "description": "List IBM Bob models available to the configured credential"
+    },
+    {
       "name": "extract",
       "description": "Extract the version and BUILD_TIME_HMAC_SECRET from an installed bob CLI"
+    },
+    {
+      "name": "budget",
+      "description": "Show current IBM Bob spend and budget limit for the configured team"
     }
   ]
 }

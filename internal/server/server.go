@@ -231,6 +231,22 @@ func New(cfg Config, logger *slog.Logger) (*Server, error) {
 	return s, nil
 }
 
+// ListModels queries the upstream IBM Bob model catalogue and returns the
+// full list of available model IDs. It is intentionally not filtered by
+// the operator's allow-list so that callers (e.g. the list-models tool)
+// can use it for model discovery.
+func (s *Server) ListModels(ctx context.Context) ([]string, error) {
+	entries, err := s.listModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		ids[i] = e.ID
+	}
+	return ids, nil
+}
+
 // Handler returns an http.Handler with all routes registered.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -241,6 +257,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/completions", s.handleCompletions)
 	mux.HandleFunc("/v1/embeddings", s.handleEmbeddings)
 	mux.HandleFunc("/v1/responses", s.handleResponses)
+	mux.HandleFunc("/v1/usage/budget", s.handleBudget)
 	return mux
 }
 
@@ -632,6 +649,12 @@ func pickIdentity(body []byte, requestedInstance, requestedTeam string) (Identit
 }
 
 // --- SSO ---
+
+// EnsureSSO loads and refreshes the SSO token if needed. It is a no-op in
+// static API key mode. Exported for use by the budget tool command.
+func (s *Server) EnsureSSO(ctx context.Context) error {
+	return s.ensureSSO(ctx)
+}
 
 func (s *Server) ensureSSO(ctx context.Context) error {
 	if s.cfg.TokenPath == "" {

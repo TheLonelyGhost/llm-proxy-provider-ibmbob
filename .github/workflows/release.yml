@@ -79,6 +79,11 @@ jobs:
             rm -rf "${STAGING}"
           done
 
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+
       - name: Create GitHub Release and upload archives
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -87,4 +92,4 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" \
             --title "Release ${GITHUB_REF_NAME}" \
             --generate-notes \
-            dist/*.tar.gz
+            dist/*.tar.gz dist/SHA256SUMS
