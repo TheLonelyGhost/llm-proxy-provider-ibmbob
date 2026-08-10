@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-08-10
+
 ### Added
 
 - `budget` tool: `llm-proxy plugin run ibmbob budget` prints current IBM Bob spend and budget limit (in Bobcoins) as JSON; accepts `--api-base`, `--instance-id`, and `--team-id` overrides.
@@ -40,5 +42,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Environment variables: `LLM_PROXY_PLUGIN_PORT` (9001), `IBMBOB_NAME`, `IBMBOB_API_KEY`, `IBMBOB_HMAC_SECRET`, `IBMBOB_API_BASE`, `IBMBOB_INSTANCE_ID`, `IBMBOB_TEAM_ID`, `IBMBOB_USER_AGENT`, `IBMBOB_MODELS`, `IBMBOB_TOKEN_PATH`, `IBMBOB_SSO_AUTH_BASE`, `IBMBOB_SSO_LOGIN_BASE`, `LLM_PROXY_CACHE_DIR`.
 
 
-[Unreleased]: https://github.com/thelonelyghost/llm-proxy-provider-ibmbob/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/thelonelyghost/llm-proxy-provider-ibmbob/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/thelonelyghost/llm-proxy-provider-ibmbob/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/thelonelyghost/llm-proxy-provider-ibmbob/compare/v0.1.0...v0.1.0
